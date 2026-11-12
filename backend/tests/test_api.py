@@ -7,6 +7,7 @@ import itertools
 
 import pytest
 from fastapi.testclient import TestClient
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from backend import config
 from backend.api.app import _check_required_config, create_app
@@ -637,31 +638,62 @@ def test_per_ip_limit_disabled_when_zero(monkeypatch):
     monkeypatch.setattr(config, "SIGNUP_RATE_PER_IP", 0)
     with TestClient(create_app()) as client:
         body = {"name": "Crowd", "sliders": _SLIDERS, "assets": _BASKET}
-        ip = {"X-Real-IP": "5.5.5.5"}  # everyone behind one shared-venue IP
+        # Every request comes from the same peer, like a venue behind one NAT IP.
         for i in range(25):
-            r = client.post("/agents", json={**body, "email": f"crowd{i}@example.com"}, headers=ip)
+            r = client.post("/agents", json={**body, "email": f"crowd{i}@example.com"})
             assert r.status_code == 200
 
 
-def test_rate_limit_keys_on_real_ip_not_spoofable_forwarded_for(monkeypatch):
+def test_rate_limit_ignores_forwarding_headers_from_untrusted_peer(monkeypatch):
+    # TestClient's peer ("testclient") is not a trusted proxy, so a client-supplied
+    # X-Real-IP or X-Forwarded-For must not mint a fresh rate-limit bucket.
     monkeypatch.setattr(config, "SIGNUP_RATE_PER_IP", 2)
     with TestClient(create_app()) as client:
         body = {"name": "Spoof", "sliders": _SLIDERS, "assets": _BASKET}
-        real = {"X-Real-IP": "5.5.5.5"}  # what Caddy sets (trusted, overwritten)
-        # Varying the client-supplied X-Forwarded-For must NOT escape the bucket.
         for i in range(2):
             r = client.post(
                 "/agents",
                 json={**body, "email": f"spoof{i}@example.com"},
-                headers={**real, "X-Forwarded-For": f"1.2.3.{i}"},
+                headers={"X-Real-IP": f"1.2.3.{i}", "X-Forwarded-For": f"4.5.6.{i}"},
             )
             assert r.status_code == 200
         blocked = client.post(
             "/agents",
             json={**body, "email": "spoof-x@example.com"},
-            headers={**real, "X-Forwarded-For": "9.9.9.9"},
+            headers={"X-Real-IP": "9.9.9.9", "X-Forwarded-For": "8.8.8.8"},
         )
-        assert blocked.status_code == 429  # same X-Real-IP → same bucket
+        assert blocked.status_code == 429
+
+
+def test_rate_limit_behind_trusted_proxy_keys_on_proxy_appended_address(monkeypatch):
+    # In production Uvicorn's ProxyHeadersMiddleware resolves the client from
+    # X-Forwarded-For only when the socket peer is in FORWARDED_ALLOW_IPS. Here the
+    # TestClient peer plays the trusted ingress. The ingress appends the real address
+    # last; entries before it and X-Real-IP are client-supplied and must not matter.
+    monkeypatch.setattr(config, "SIGNUP_RATE_PER_IP", 2)
+    app = ProxyHeadersMiddleware(create_app(), trusted_hosts="testclient")
+    with TestClient(app) as client:
+        body = {"name": "Proxied", "sliders": _SLIDERS, "assets": _BASKET}
+        for i in range(2):
+            r = client.post(
+                "/agents",
+                json={**body, "email": f"proxied{i}@example.com"},
+                headers={"X-Real-IP": f"1.2.3.{i}", "X-Forwarded-For": f"4.5.6.{i}, 5.5.5.5"},
+            )
+            assert r.status_code == 200
+        blocked = client.post(
+            "/agents",
+            json={**body, "email": "proxied-x@example.com"},
+            headers={"X-Real-IP": "9.9.9.9", "X-Forwarded-For": "8.8.8.8, 5.5.5.5"},
+        )
+        assert blocked.status_code == 429
+        # A different real client behind the same ingress has its own bucket.
+        other = client.post(
+            "/agents",
+            json={**body, "email": "proxied-other@example.com"},
+            headers={"X-Forwarded-For": "6.6.6.6"},
+        )
+        assert other.status_code == 200
 
 
 def test_create_agent_rejects_duplicate_email():

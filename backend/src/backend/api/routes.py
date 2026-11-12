@@ -8,7 +8,6 @@ resulting events are published on the loop afterwards.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import logging
 import os
 import secrets
@@ -356,26 +355,16 @@ async def valuation_history(
 
 
 def _client_ip(request: Request) -> str:
-    """Trusted client IP for rate-limit keying.
+    """Client address for rate-limit keying.
 
-    The app is reachable only via Caddy (binds 127.0.0.1), which OVERWRITES
-    X-Real-IP with the real peer — prefer that. Fall back to the LAST (Caddy-
-    appended, non-spoofable) X-Forwarded-For hop. The leftmost XFF entries are
-    client-supplied and must never be trusted (they'd let a client mint a fresh
-    rate-limit bucket per request). Validate the result parses as an IP before
-    using it as a bucket key.
+    On Orbit the app sits behind Flux's load balancer, and nothing in front of it
+    strips or overwrites client-supplied forwarding headers. The app never reads
+    them itself. Uvicorn's proxy-header handling replaces ``request.client`` with
+    the last X-Forwarded-For entry that is not itself a trusted proxy, and only
+    when the socket peer is listed in ``FORWARDED_ALLOW_IPS``. Any other request,
+    including one carrying a forged X-Real-IP or X-Forwarded-For, is keyed on its
+    socket peer.
     """
-    candidate = request.headers.get("x-real-ip")
-    if not candidate:
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            candidate = forwarded.rsplit(",", 1)[-1].strip()
-    if candidate:
-        try:
-            ipaddress.ip_address(candidate)
-            return candidate
-        except ValueError:
-            pass
     return request.client.host if request.client else "unknown"
 
 

@@ -213,6 +213,22 @@ production env unless deliberately running a hardware tuning pass.
 | `QUIP_MAX_PENDING_ORDERS` | no | `3` | Orders queued or in flight at once; extra solves record the Quip row as `skipped`. |
 | `QUIP_RPC_URL` | no | unset | Unset uses xqsa's `aglais` preset (public RPC and faucet). Set only for another node. |
 | `QUIP_AUTOFUND` | no | `1` | `0` stops the faucet top-up when the account cannot cover an order. |
+| `FORWARDED_ALLOW_IPS` | yes with `SIGNUP_RATE_PER_IP` > 0 | Flux load balancer addresses | Read by Uvicorn, not the app. See Client Addresses. Never `*`. |
+
+## Client Addresses
+
+The signup rate limiter keys on `request.client.host`. The app does not read
+`X-Real-IP` or `X-Forwarded-For` itself. Uvicorn rewrites the client address
+from `X-Forwarded-For` only when the connecting peer is listed in
+`FORWARDED_ALLOW_IPS` (default `127.0.0.1`), and then takes the last entry that
+is not itself a listed proxy, so entries a client wrote earlier in the header
+are ignored. A request from any other peer is keyed on that peer's address.
+
+Set `FORWARDED_ALLOW_IPS` in the Orbit app env to the addresses (or CIDRs) the
+Flux load balancer connects from, and Hard Redeploy. Until it is set, every
+request is keyed on the load balancer's address, so with `SIGNUP_RATE_PER_IP`
+above `0` all public sign-ups share one bucket. `*` would trust any client's
+`X-Forwarded-For` and reopen the bypass.
 
 ## Applying Env Changes
 
@@ -458,8 +474,9 @@ After backend and frontend are connected:
   and record the answer in Deploy.
 - Check what Flux's load balancer does in front of the app. The retired Caddy
   proxy (`git show 9de8084:deploy/Caddyfile.example`) capped request bodies
-  at 64 KB, added security headers, and overwrote `X-Real-IP`, which the
-  signup rate limiter reads first; nothing in this repo does that on Orbit.
+  at 64 KB and added security headers; nothing in this repo does that on Orbit.
+  Find the addresses the load balancer connects from and whether it appends
+  `X-Forwarded-For`, then set `FORWARDED_ALLOW_IPS` (see Client Addresses).
   Also confirm that it forwards `Sec-WebSocket-Protocol` and does not log it
   (see Netlify Frontend).
 - Decide whether `backend:image` in CI should keep pushing registry images that
