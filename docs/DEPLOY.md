@@ -52,23 +52,49 @@ no container registry image is involved. The app settings recorded in QUI-875:
 ```text
 PROJECT_PATH=backend
 APP_PORT=8000
-RUN_COMMAND=/opt/flux-tools/conda/bin/uvicorn backend.api.app:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-Orbit installs Python dependencies from the first file it finds in
-`backend/`: `uv.lock`, then `requirements.txt`, then `pyproject.toml`.
-`deploy/orbit` carries a pinned `backend/requirements.txt` (captured from the
-retired droplet's container) and a `backend/.python-version` of `3.12`, and no
-`uv.lock`. Its last line, `.`, installs the backend package itself.
+The app's Install and Start commands are set in the Flux dashboard and are not
+recorded in this repository. From the `deploy/orbit` commit messages
+(`1aba724`, `0944c07`): the Install command pip-installs
+`backend/requirements.txt` into `backend/.venv`, and both commands run on the
+interpreter of the conda env `app`, which Orbit rebuilds from
+`backend/.python-version` on every start. QUI-875 recorded a `RUN_COMMAND` of
+`/opt/flux-tools/conda/bin/uvicorn backend.api.app:app --host 0.0.0.0 --port 8000 --workers 1`;
+whether the current Start command still has that form is unconfirmed.
 
-`deploy/orbit` is not `main`. It branched from `main` at `3d6acc6` (2026-06-26)
-and adds two commits: `93b1db9` (the send-off email variant that was deployed)
-and `6e66183` (the Python pin and `requirements.txt`). Everything merged to
-`main` after June 26 is not deployed; see Deploying Main To Orbit.
+`deploy/orbit` differs from the `main` commit it last merged (`e211f58`) only
+in these files:
+
+- `backend/.python-version`: `3.14`. `main`'s `pyproject.toml` requires
+  `>=3.13`. 3.15 is not usable: `gurobipy` 13.0.3 has no cp315 wheel and no
+  sdist (QUI-2067).
+- `backend/requirements.txt`: pins exported from `main`'s `backend/uv.lock`
+  with `--no-dev --no-emit-project`, plus a trailing `.` line that installs the
+  backend package itself. Keep it non-editable; `-e .` breaks once Orbit rsyncs
+  the build into a release directory. `certifi` is raised by hand to
+  `2026.10.23` above `main`'s lock (QUI-1953); Orbit's image sets
+  `PIP_CONSTRAINT` with `certifi>=2026.10.19`, so a lower pin fails the
+  install with `ResolutionImpossible`.
+- No `backend/uv.lock`. If the Install command were ever cleared, Orbit's
+  buildpack would prefer `uv.lock` over `requirements.txt` and fetch an
+  unpinned uv with `curl | sh`.
+- `backend/src/backend/notifications/seeoff.py` and
+  `backend/tests/test_seeoff.py`: the send-off email variant from `93b1db9`,
+  which the merge kept over `main`'s.
+
+History: `deploy/orbit` branched from `main` at `3d6acc6` (2026-06-26) and
+added `93b1db9` and `6e66183` (QUI-875). `295766f` (2026-10-21) merged `main`
+at `e211f58` into it without a force-push (QUI-1892), `1aba724` replaced the
+pins with `main`'s locked set (xqsa 0.4.4), `c5a702c` bumped `certifi`
+(QUI-1953), and `0944c07` (2026-11-04) moved `.python-version` to `3.14`
+(QUI-2067). `main` commits after `e211f58` change CI, the license, and the
+frontend only, so the branch carries `main`'s current backend code. The
+repository does not record which `deploy/orbit` commit Orbit last built.
 
 To deploy a change:
 
-1. Update `deploy/orbit` with the commit to run.
+1. Update `deploy/orbit` with the commit to run (see Deploying Main To Orbit).
 2. In the Flux Cloud console, run a **Hard Redeploy** of `qtw-backend`.
 3. Watch the app logs for startup, then run the smoke tests below.
 
@@ -79,9 +105,10 @@ without its dependencies and it crash-loops with exit code 127.
 Orbit redeploys on new commits only when the app sets `POLLING_INTERVAL` or a
 `WEBHOOK_SECRET` with a webhook pointed at it. The `qtw-backend` app
 specification is encrypted, so this cannot be read from the public Flux API, and
-the GitLab project has no Orbit webhook. Until someone with access to the Flux
-app confirms its settings, do not rely on a push to deploy, and do not push
-anything to `deploy/orbit` that you are not ready to run.
+the GitLab project has no Orbit webhook. Whether either is set is unconfirmed.
+Until someone with access to the Flux app confirms its settings, do not rely on
+a push to deploy, and do not push anything to `deploy/orbit` that you are not
+ready to run.
 
 CI does not deploy. `.gitlab-ci.yml` runs the backend tests and builds and
 pushes `registry.gitlab.com/quip.network/qtw-tradinggame/backend` images, which
@@ -102,58 +129,62 @@ The second URL is the Flux app domain and bypasses the custom hostname.
 
 ## Deploying Main To Orbit
 
-Not done yet. Until it is, the frontend on `main` runs against an older backend:
-`deploy/orbit` has no `GET /agents/{id}/latest-result`, so a phone shows no
-race until it retunes, and it accepts the agent token only as `?t=`, so the
-phone's websocket, which sends the token as a subprotocol, is rejected and the
-phone gets no live updates. Deploy `main` to Orbit before or together with the
-Netlify build of the same commit.
+Release a new `main` commit by merging it into `deploy/orbit`, as `295766f` did.
+Deploy the backend before or together with the Netlify build of the same
+commit.
 
-Moving `main` onto `deploy/orbit` takes:
-
-1. **Send-off email.** Decide whether `93b1db9`'s send-off variant
-   (`backend/src/backend/notifications/seeoff.py`) belongs on `main`. Building
-   `deploy/orbit` from `main` without it replaces the deployed variant with
-   `main`'s.
-2. **Python version.** Set `backend/.python-version` to `3.13`. `main`'s
-   `pyproject.toml` and `uv.lock` require Python `>=3.13`, and CI and the
-   Dockerfile use 3.13; the current `3.12` pin cannot install it.
-3. **Dependencies.** `main` tracks `backend/uv.lock`, which Orbit would prefer
-   over `requirements.txt`. Regenerate the pins from the lock, keep the trailing
-   `.` line, and leave `uv.lock` off `deploy/orbit`:
+1. **Merge.** Merge `main` into `deploy/orbit`; do not rebase or force-push.
 
    ```bash
-   cd backend
-   uv export --format requirements-txt --frozen --no-dev --no-hashes --no-emit-project > requirements.txt
-   printf '\n.\n' >> requirements.txt
-   git rm uv.lock
+   git fetch origin
+   git switch deploy/orbit
+   git merge --ff-only origin/deploy/orbit
+   git merge --no-ff origin/main -m "Merge main ($(git rev-parse --short origin/main)) into deploy/orbit (QUI-…)"
    ```
 
-   Check that `requirements.txt` pins `xqsa==0.4.4`. Since Aglais runtime 119,
-   xqsa 0.4.2 and earlier cannot place Quip orders, so every Quip row would
-   fail.
-4. **Quip env.** With `XQUAD_BACKEND=quip`, add `QUIP_SIGNER_SEED` to the Orbit
-   app env; the server refuses to start without it. `XQUAD_TIMEOUT_S` defaults to
-   180 s in code and needs no entry; remove one left in the app env, since a
-   `120` or `300` overrides the default. Leave `XQUAD_BACKEND` unset to keep Quip
-   orders off.
-5. **Tag the rollback target.** The result is built on `main`, and
-   `deploy/orbit`'s two commits are not on `main`, so moving the branch is a
-   force-push that leaves `6e66183` unreferenced. Tag it first so it cannot be
-   garbage-collected:
+   Resolve conflicts in favour of `deploy/orbit` for `backend/.python-version`,
+   `backend/requirements.txt`, and the send-off files listed in Deploy, and keep
+   `backend/uv.lock` deleted (`git rm backend/uv.lock` if the merge restores
+   it). Take `main`'s side everywhere else.
+2. **Regenerate the pins if `backend/uv.lock` changed** on `main` since the
+   last export (compare against the commit named in the merge subject):
 
    ```bash
-   git tag orbit-2026-07-27 6e66183
-   git push origin orbit-2026-07-27
+   git diff --quiet <last-merged-main> origin/main -- backend/uv.lock || echo "lock changed"
    ```
 
-6. **Deploy.** Force-push the result to `deploy/orbit` (the branch is not
-   protected; if it becomes protected, allow force push on it first), run a
-   Hard Redeploy, and run the smoke tests. Until the Netlify frontend sends the
-   websocket token as a subprotocol, roll back by force-pushing
-   `orbit-2026-07-27` to `deploy/orbit` and running a Hard Redeploy. Once it
-   does, roll back only to a commit that accepts the subprotocol token: an older
-   backend rejects the phone's websocket, and the page shows no error.
+   If it changed, export from `main`'s lock with the command in the header of
+   `requirements.txt`:
+
+   ```bash
+   git show origin/main:backend/uv.lock > backend/uv.lock
+   (cd backend && uv export --format requirements-txt --locked --no-dev --no-hashes --no-emit-project > requirements.txt.new)
+   rm backend/uv.lock
+   ```
+
+   Replace the pins in `requirements.txt` with `requirements.txt.new`, keeping
+   the header comments and the trailing `.` line, raise `certifi` again if the
+   export is below `2026.10.19`, and delete `requirements.txt.new`.
+
+   Check that the result still pins `xqsa==0.4.4` or later (since Aglais
+   runtime 119, xqsa 0.4.2 and earlier cannot place Quip orders) and that every
+   pin has a wheel for the Python in `backend/.python-version`. Commit the pins
+   separately, as `1aba724` did.
+3. **Python version.** If `main`'s `requires-python` changes, update
+   `backend/.python-version` to a version it allows.
+4. **Deploy.** Push `deploy/orbit`, run a Hard Redeploy, and run the smoke
+   tests.
+
+Rollback: revert the merge on `deploy/orbit` (`git revert -m 1 <merge>`), push,
+and Hard Redeploy. Roll back only to a commit that accepts the websocket token
+as a subprotocol: an older backend rejects the phone's websocket, and the page
+shows no error. `orbit-2026-07-27` tags `6e66183`, the pre-merge QUI-875
+deploy, which does not accept it.
+
+Quip orders need `QUIP_SIGNER_SEED` in the Orbit app env when
+`XQUAD_BACKEND=quip`; the server refuses to start without it. `XQUAD_TIMEOUT_S`
+defaults to 180 s in code and needs no entry. Whether the Orbit app env sets
+`XQUAD_BACKEND` or `QUIP_SIGNER_SEED` is not recorded in this repository.
 
 ## Backend Runtime Env
 
@@ -280,8 +311,7 @@ the old working set in memory.
 
 ## Quip Testnet Orders
 
-Optional, and not available on the deployed `deploy/orbit` code (see Deploying
-Main To Orbit). With `XQUAD_BACKEND=quip`, each manual solve also proposes an
+Optional. With `XQUAD_BACKEND=quip`, each manual solve also proposes an
 order on the Quip testnet (Aglais) from a background worker. The local solver
 race decides the portfolio; the Quip result only fills in that solve's
 `xquad-quip` row later, and never changes holdings. Scheduled rebalances do not
@@ -435,15 +465,19 @@ After backend and frontend are connected:
 
 - App crash-loops with exit code `127` after a redeploy: it was a plain
   redeploy or restart; run a Hard Redeploy.
-- Build fails resolving dependencies: check which of `uv.lock`,
-  `requirements.txt`, or `pyproject.toml` Orbit used, and that
-  `backend/.python-version` satisfies the project's `requires-python`.
+- Install fails with `ResolutionImpossible` on `certifi`: the pin in
+  `backend/requirements.txt` is below the image's `PIP_CONSTRAINT`
+  (`certifi>=2026.10.19`), usually after a re-export from `main`'s lock; raise
+  it again (see Deploy).
+- Build fails resolving dependencies otherwise: check that `deploy/orbit` has no
+  `backend/uv.lock`, and that every pin has a wheel for the Python in
+  `backend/.python-version` and that version satisfies `requires-python`.
 - App exits at startup with `XQUAD_BACKEND=quip requires …`: set
   `QUIP_SIGNER_SEED` in the Orbit app env, or unset `XQUAD_BACKEND`.
 - Quip rows stay `failed` or `timeout`: search the app logs for `quip order`;
   the testnet RPC or faucet may be down, and https://aglais.quip.network lists
   the current endpoints. Every order failing right after a deploy means an xqsa
-  older than 0.4.3 (see Deploying Main To Orbit).
+  older than 0.4.3; `deploy/orbit` pins 0.4.4 (see Deploying Main To Orbit).
 - A single Quip order fails with a connection error such as `could not read the
   QuantumComputeMempool.MaxNodes constant`: the Aglais RPC dropped the
   websocket while that order was in flight. The worker drops its solver after a
@@ -451,7 +485,8 @@ After backend and frontend are connected:
   that follows more than a minute without one, since Aglais closes a websocket
   after about 120 s without traffic.
 - The phone loads but never updates live: the backend is older than the
-  frontend and rejects the subprotocol token (see Deploying Main To Orbit).
+  frontend and rejects the subprotocol token, for example after a rollback to
+  `orbit-2026-07-27` (see Deploying Main To Orbit).
 - `/healthz` returns `persistence: "memory"`: `DATABASE_URL` is missing from the
   Orbit app env, or the app was not Hard Redeployed after adding it.
 - `qtw.backend.quip.network` fails while `qtw-backend.app.runonflux.io` answers:
@@ -469,9 +504,10 @@ After backend and frontend are connected:
 
 ## Remaining Deployment Work
 
-- Deploy `main` to Orbit (see Deploying Main To Orbit).
 - Confirm whether the `qtw-backend` app sets `POLLING_INTERVAL` or a webhook,
   and record the answer in Deploy.
+- Record the app's current Install and Start commands from the Flux dashboard
+  in Deploy.
 - Check what Flux's load balancer does in front of the app. The retired Caddy
   proxy (`git show 9de8084:deploy/Caddyfile.example`) capped request bodies
   at 64 KB and added security headers; nothing in this repo does that on Orbit.
