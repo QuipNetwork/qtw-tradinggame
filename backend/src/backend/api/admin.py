@@ -50,13 +50,14 @@ class AdminAgentPatch(BaseModel):
 
 
 def require_admin(request: Request) -> None:
-    """Gate the admin dashboard. 403 when ADMIN_API_KEY is unset (admin disabled)
-    or the X-Admin-Key header is missing/incorrect."""
+    """Gate the admin dashboard. 404 when ADMIN_API_KEY is unset (admin disabled),
+    401 when the X-Admin-Key header is missing/incorrect. Never 403: a Flux host can
+    block the load balancer for minutes after an app answers 403 (QUI-2551)."""
     if not config.ADMIN_API_KEY:
-        raise HTTPException(status_code=403, detail="admin dashboard is disabled")
+        raise HTTPException(status_code=404, detail="admin dashboard is disabled")
     provided = request.headers.get("x-admin-key", "")
     if not secrets.compare_digest(provided, config.ADMIN_API_KEY):
-        raise HTTPException(status_code=403, detail="invalid admin key")
+        raise HTTPException(status_code=401, detail="invalid admin key")
 
 
 def _to_admin_agent(record: AgentRecord, rank: int | None) -> AdminAgent:

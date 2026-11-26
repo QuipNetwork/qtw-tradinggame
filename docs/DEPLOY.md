@@ -82,6 +82,15 @@ in these files:
 - `backend/src/backend/notifications/seeoff.py` and
   `backend/tests/test_seeoff.py`: the send-off email variant from `93b1db9`,
   which the merge kept over `main`'s.
+- No 403 refusals (QUI-2551), in `backend/src/backend/api/` (`admin.py`,
+  `auth.py`, `routes.py`, `ws.py`, `app.py`), a comment in `config.py`, and
+  `backend/tests/test_admin.py` and `test_api.py`. A wrong key or token answers
+  401, a disabled admin dashboard 404, a disabled agent 409. A refused or
+  unknown WebSocket gets a denial response (401, 400 or 404) instead of a close
+  before accept, which uvicorn sends as a 403. A Flux host can block the FDM
+  load balancer for minutes after an app answers 403. The admin dashboard on
+  `main` still treats only 403 as a rejected key, so a wrong key shows an error
+  banner instead of the key prompt (Lock returns to it).
 
 History: `deploy/orbit` branched from `main` at `3d6acc6` (2026-06-26) and
 added `93b1db9` and `6e66183` (QUI-875). `295766f` (2026-10-21) merged `main`
@@ -145,7 +154,9 @@ commit.
    Resolve conflicts in favour of `deploy/orbit` for `backend/.python-version`,
    `backend/requirements.txt`, and the send-off files listed in Deploy, and keep
    `backend/uv.lock` deleted (`git rm backend/uv.lock` if the merge restores
-   it). Take `main`'s side everywhere else.
+   it). Take `main`'s side everywhere else, except that the QUI-2551 files
+   keep their status codes: after the merge,
+   `grep -rnE "status_code=403|close\(code" backend/src` must print nothing.
 2. **Regenerate the pins if `backend/uv.lock` changed** on `main` since the
    last export (compare against the commit named in the merge subject):
 

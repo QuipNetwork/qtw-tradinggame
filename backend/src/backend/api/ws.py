@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 
 from .. import config
 from ..events import feeds
@@ -74,7 +74,7 @@ async def agent_updates(websocket: WebSocket, agent_id: str) -> None:
         # opened before the subprotocol are gone.
         token = websocket.query_params.get("t")
     if not _origin_ok(websocket) or record is None or not token_matches(token, record.token_hash):
-        await websocket.close(code=1008)  # policy violation — reject before accept
+        await _deny(websocket, 401)
         return
     await _pump(websocket, feeds.agent_channel(agent_id), subprotocol=subprotocol)
 
@@ -82,9 +82,26 @@ async def agent_updates(websocket: WebSocket, agent_id: str) -> None:
 @router.websocket("/tv/events")
 async def tv_events(websocket: WebSocket) -> None:
     if not _origin_ok(websocket):
-        await websocket.close(code=1008)
+        await _deny(websocket, 400)
         return
     await _pump(websocket, feeds.TV_CHANNEL)
+
+
+async def unknown_socket(websocket: WebSocket) -> None:
+    """Refuse a WebSocket to a path that has none. `create_app` registers this last.
+
+    Starlette's default for these is a close before accept, which uvicorn sends as a 403.
+    """
+    await _deny(websocket, 404)
+
+
+async def _deny(websocket: WebSocket, status_code: int) -> None:
+    """Refuse the handshake with a plain HTTP status instead of closing before accept.
+
+    uvicorn answers a close before accept with HTTP 403, and a Flux host can block the
+    load balancer for minutes after an app answers 403 (QUI-2551).
+    """
+    await websocket.send_denial_response(Response(status_code=status_code))
 
 
 _TOKEN_QUERY = re.compile(r"([?&]t=)[^&\s\"]+")

@@ -48,8 +48,9 @@ def require_agent_token(
 ) -> AgentRecord:
     """FastAPI dependency: authorize the caller as the owner of `agent_id`.
 
-    404 if no such agent, 401 if the bearer token is missing/malformed, 403 if it
-    doesn't match. Returns the record so handlers can reuse it.
+    404 if no such agent, 401 if the bearer token is missing, malformed or doesn't
+    match. Never 403: a Flux host can block the load balancer for minutes after an
+    app answers 403 (QUI-2551). Returns the record so handlers can reuse it.
     """
     record = get_agent_store().get(agent_id)
     if record is None:
@@ -58,5 +59,5 @@ def require_agent_token(
     if token is None:
         raise HTTPException(status_code=401, detail="missing bearer token")
     if not token_matches(token, record.token_hash):
-        raise HTTPException(status_code=403, detail="invalid token")
+        raise HTTPException(status_code=401, detail="invalid token")
     return record

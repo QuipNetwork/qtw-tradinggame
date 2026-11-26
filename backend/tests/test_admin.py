@@ -41,21 +41,21 @@ def _admin(client: TestClient, method: str, path: str, **kw):
 
 
 def test_admin_disabled_when_key_unset():
-    # ADMIN_API_KEY unset → the dashboard is off (403), even with a header.
+    # ADMIN_API_KEY unset → the dashboard is off (404), even with a header.
     with TestClient(create_app()) as client:
-        assert client.get("/admin/agents").status_code == 403
+        assert client.get("/admin/agents").status_code == 404
         assert client.get(
             "/admin/agents", headers={"X-Admin-Key": "anything"}
-        ).status_code == 403
+        ).status_code == 404
 
 
 def test_admin_requires_matching_key(monkeypatch):
     monkeypatch.setattr(config, "ADMIN_API_KEY", _KEY)
     with TestClient(create_app()) as client:
-        assert client.get("/admin/agents").status_code == 403  # no header
+        assert client.get("/admin/agents").status_code == 401  # no header
         assert client.get(
             "/admin/agents", headers={"X-Admin-Key": "wrong"}
-        ).status_code == 403
+        ).status_code == 401
         assert _admin(client, "GET", "/admin/agents").status_code == 200
 
 
@@ -136,5 +136,5 @@ def test_disabled_agent_cannot_retune(monkeypatch):
             headers={"Authorization": f"Bearer {token}"},
             json={},
         )
-        assert r.status_code == 403
+        assert r.status_code == 409
         assert "disabled" in r.json()["detail"]

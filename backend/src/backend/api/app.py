@@ -160,6 +160,8 @@ def create_app() -> FastAPI:
     app.include_router(routes.router)
     app.include_router(ws.router)
     app.include_router(admin.router)
+    # Last, so it only catches WebSocket paths no router above has (HTTP is untouched).
+    app.add_api_websocket_route("/{path:path}", ws.unknown_socket)
     return app
 
 

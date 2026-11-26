@@ -236,10 +236,10 @@ def test_per_agent_routes_require_owner_token():
         assert client.post(f"/agents/{agent_id}/optimize", json={}).status_code == 401
         assert client.patch(f"/agents/{agent_id}", json={"assets": _BASKET}).status_code == 401
         assert client.get(f"/agents/{agent_id}/valuation-history").status_code == 401
-        # Wrong token → 403.
+        # Wrong token → 401 too. Never 403: a Flux host can block the load balancer after one.
         assert (
             client.get(f"/agents/{agent_id}", headers={"Authorization": "Bearer wrong"}).status_code
-            == 403
+            == 401
         )
         # Correct token → 200; email is returned only to the authorized owner.
         ok = client.get(f"/agents/{agent_id}", headers=good)
@@ -578,13 +578,56 @@ def _public_agent(client: TestClient) -> str:
     ],
 )
 def test_agent_websocket_rejects_a_missing_or_wrong_token(subprotocols):
-    from starlette.websockets import WebSocketDisconnect
+    # A denial response, not a close before accept: uvicorn answers that close with an
+    # HTTP 403, and a Flux host can block the load balancer after one.
+    from starlette.testclient import WebSocketDenialResponse
 
     with TestClient(create_app()) as client:
         agent_id = _public_agent(client)
-        with pytest.raises(WebSocketDisconnect):
+        with pytest.raises(WebSocketDenialResponse) as denied:
             with client.websocket_connect(f"/agents/{agent_id}", subprotocols=subprotocols):
                 pass
+        assert denied.value.status_code == 401
+
+
+def test_agent_websocket_rejects_an_unknown_agent_or_a_foreign_origin():
+    from starlette.testclient import WebSocketDenialResponse
+
+    with TestClient(create_app()) as client:
+        agent_id = _create(client)
+        token = client.headers["Authorization"].split(" ", 1)[1]
+        for path, headers in [
+            ("/agents/nope", {}),
+            (f"/agents/{agent_id}", {"Origin": "https://evil.example"}),
+        ]:
+            with pytest.raises(WebSocketDenialResponse) as denied:
+                with client.websocket_connect(
+                    path, subprotocols=_auth_subprotocols(token), headers=headers
+                ):
+                    pass
+            assert denied.value.status_code == 401, path
+
+
+def test_tv_websocket_rejects_a_foreign_origin():
+    from starlette.testclient import WebSocketDenialResponse
+
+    with TestClient(create_app()) as client:
+        with pytest.raises(WebSocketDenialResponse) as denied:
+            with client.websocket_connect("/tv/events", headers={"Origin": "https://evil.example"}):
+                pass
+        assert denied.value.status_code == 400
+
+
+@pytest.mark.parametrize("path", ["/no-such-socket", "/leaderboard", "/agents/a/b"])
+def test_websocket_to_a_path_without_a_socket_is_a_404(path):
+    # Starlette closes these before accept by default, which uvicorn sends as a 403.
+    from starlette.testclient import WebSocketDenialResponse
+
+    with TestClient(create_app()) as client:
+        with pytest.raises(WebSocketDenialResponse) as denied:
+            with client.websocket_connect(path):
+                pass
+        assert denied.value.status_code == 404
 
 
 def test_agent_websocket_still_accepts_the_legacy_query_token():
@@ -775,7 +818,7 @@ def test_latest_result_requires_the_owner_token():
         del client.headers["Authorization"]
         assert client.get(f"/agents/{agent_id}/latest-result").status_code == 401
         wrong = {"Authorization": "Bearer wrong"}
-        assert client.get(f"/agents/{agent_id}/latest-result", headers=wrong).status_code == 403
+        assert client.get(f"/agents/{agent_id}/latest-result", headers=wrong).status_code == 401
 
 
 def test_latest_result_returns_the_newest_solve_as_optimize_did(monkeypatch):
