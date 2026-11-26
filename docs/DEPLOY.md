@@ -107,6 +107,13 @@ To deploy a change:
 2. In the Flux Cloud console, run a **Hard Redeploy** of `qtw-backend`.
 3. Watch the app logs for startup, then run the smoke tests below.
 
+"Hard Redeploy" in this document is the Flux Cloud button **Hard Reinstall**:
+open `qtw-backend`, then Control, select Local, and click Hard Reinstall. It
+removes the container and its data, so Orbit runs a First Run and builds the
+head of `deploy/orbit`. Soft Reinstall and Restart Application keep the old
+release. The app keeps its agents, which live in Supabase. On 2026-11-26 this
+took about 3 minutes from click to `Application startup complete`.
+
 Always use Hard Redeploy. The Python environment is per container while the
 packaged release persists, so a plain redeploy or restart brings the app back
 without its dependencies and it crash-loops with exit code 127.
@@ -115,6 +122,8 @@ Orbit redeploys on new commits only when the app sets `POLLING_INTERVAL` or a
 `WEBHOOK_SECRET` with a webhook pointed at it. The `qtw-backend` app
 specification is encrypted, so this cannot be read from the public Flux API, and
 the GitLab project has no Orbit webhook. Whether either is set is unconfirmed.
+On 2026-11-26 a push to `deploy/orbit` (`468994a`) was not built within 6
+minutes, so polling is off or set to a longer interval.
 Until someone with access to the Flux app confirms its settings, do not rely on
 a push to deploy, and do not push anything to `deploy/orbit` that you are not
 ready to run.
