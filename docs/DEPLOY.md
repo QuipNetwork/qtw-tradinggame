@@ -127,6 +127,9 @@ curl -fsS https://qtw-backend.app.runonflux.io/healthz
 
 The second URL is the Flux app domain and bypasses the custom hostname.
 
+`/` answers `{"status": "ok"}` to `GET` and `HEAD` for checks that request the
+root, such as the Flux promote health check and the certificate monitor.
+
 ## Deploying Main To Orbit
 
 Release a new `main` commit by merging it into `deploy/orbit`, as `295766f` did.

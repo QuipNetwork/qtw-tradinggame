@@ -94,6 +94,15 @@ def test_healthz_reports_runtime_shape():
         assert body["qpuConfigured"] is False
 
 
+def test_root_answers_ok_for_host_health_checks():
+    # The Flux promote check and the cert monitor request `/`; a 404 failed the promote.
+    with TestClient(create_app()) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+        assert client.head("/").status_code == 200
+
+
 def test_create_and_get_agent():
     with TestClient(create_app()) as client:
         agent_id = _create(client)
