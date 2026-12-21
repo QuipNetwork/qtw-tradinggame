@@ -68,8 +68,8 @@ def test_recipients_and_render_end_to_end():
     )
     store.apply_solve(opted.id, {"BTC": 1.0}, total=11418.0, provider_type="QPU")
     for total in (10500.0, 11810.0, 9800.0, 11418.0):  # peak +18.1%, trough -2.0%
-        store.record_valuation_snapshot(
-            opted.id, AgentUpdate(plUSD=total - 10000, plPct=(total - 10000) / 100, total=total)
+        store.record_valuation_snapshots(
+            {opted.id: AgentUpdate(plUSD=total - 10000, plPct=(total - 10000) / 100, total=total)}
         )
     for role in ("QPU", "QPU", "QPU", "CPU"):  # 3 of 4 won by the QPU → 75%
         jobs.record(opted.id, ProviderProvenance(

@@ -166,7 +166,7 @@ def test_in_memory_valuation_history_includes_sampled_and_current_points():
         holdings=[],
     )
 
-    store.record_valuation_snapshot(agent.id, first)
+    store.record_valuation_snapshots({agent.id: first})
     store.set_valuation(agent.id, current)
 
     history = store.valuation_history(agent.id)
@@ -404,13 +404,54 @@ def test_db_agent_store_records_sampled_valuation_snapshots(tmp_path):
         holdings=[],
     )
 
-    store.record_valuation_snapshot(agent.id, update)
+    store.record_valuation_snapshots({agent.id: update})
 
     with store.engine.begin() as conn:
         rows = conn.execute(valuation_snapshots_table.select()).mappings().all()
     assert rows[0]["agent_id"] == agent.id
     assert rows[0]["total"] == 10_100.0
     assert rows[0]["stale"] is True
+
+
+def test_db_agent_store_records_a_snapshot_batch_in_one_transaction(tmp_path):
+    from sqlalchemy import event
+
+    url = f"sqlite:///{tmp_path / 'valuation_batch.db'}"
+    store = DbAgentStore(url, environment="local", allow_reset=True)
+    first = store.create(_config("First"), bankroll=10_000.0)
+    second = store.create(_config("Second"), bankroll=10_000.0)
+    commits: list[object] = []
+    event.listen(store.engine, "commit", commits.append)
+
+    store.record_valuation_snapshots(
+        {
+            first.id: AgentUpdate(plUSD=100.0, plPct=1.0, total=10_100.0, holdings=[]),
+            second.id: AgentUpdate(plUSD=-50.0, plPct=-0.5, total=9_950.0, holdings=[]),
+        }
+    )
+    store.record_valuation_snapshots({})
+
+    assert len(commits) == 1
+    with store.engine.begin() as conn:
+        rows = conn.execute(valuation_snapshots_table.select()).mappings().all()
+    assert {row["agent_id"]: row["total"] for row in rows} == {
+        first.id: 10_100.0,
+        second.id: 9_950.0,
+    }
+    assert [p.total for p in store.valuation_history(first.id, limit=10)] == [10_100.0]
+
+
+def test_db_agent_store_keeps_memory_unchanged_when_the_batch_write_fails(tmp_path):
+    url = f"sqlite:///{tmp_path / 'valuation_fail.db'}"
+    store = DbAgentStore(url, environment="local", allow_reset=True)
+    agent = store.create(_config("Fail"), bankroll=10_000.0)
+    valuation_snapshots_table.drop(store.engine)
+
+    update = AgentUpdate(plUSD=100.0, plPct=1.0, total=10_100.0, holdings=[])
+    with pytest.raises(Exception):  # noqa: B017 — any DB error
+        store.record_valuation_snapshots({agent.id: update})
+
+    assert store._valuation_history.get(agent.id) is None
 
 
 def test_db_agent_store_reads_valuation_history_with_current_tail(tmp_path):
@@ -432,7 +473,7 @@ def test_db_agent_store_reads_valuation_history_with_current_tail(tmp_path):
         holdings=[],
     )
 
-    store.record_valuation_snapshot(agent.id, sampled)
+    store.record_valuation_snapshots({agent.id: sampled})
     store.set_valuation(agent.id, current)
 
     history = store.valuation_history(agent.id, limit=10)

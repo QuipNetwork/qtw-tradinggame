@@ -409,23 +409,30 @@ class DbAgentStore(AgentStore):
                 .values(last_update_email_at=ts, updated_at=_now_iso())
             )
 
-    def record_valuation_snapshot(self, agent_id: str, update_: AgentUpdate) -> None:
-        super().record_valuation_snapshot(agent_id, update_)
+    def record_valuation_snapshots(self, updates: dict[str, AgentUpdate]) -> None:
+        # One transaction for the whole batch: a round trip per agent to hosted Postgres
+        # kept the MTM tick busy for over a minute (QUI-2681). The in-memory history is
+        # updated only after the write succeeds, so a retried batch is not recorded twice.
+        if not updates:
+            return
+        created_at = _now_iso()
+        rows = [
+            {
+                "agent_id": agent_id,
+                "total": update_.total,
+                "pl_usd": update_.pl_usd,
+                "pl_pct": update_.pl_pct,
+                "holdings": [h.model_dump() for h in update_.holdings],
+                "as_of": update_.as_of,
+                "stale": update_.stale,
+                "created_at": created_at,
+                "environment": self._environment,
+            }
+            for agent_id, update_ in updates.items()
+        ]
         with self._engine.begin() as conn:
-            conn.execute(
-                insert(valuation_snapshots_table),
-                {
-                    "agent_id": agent_id,
-                    "total": update_.total,
-                    "pl_usd": update_.pl_usd,
-                    "pl_pct": update_.pl_pct,
-                    "holdings": [h.model_dump() for h in update_.holdings],
-                    "as_of": update_.as_of,
-                    "stale": update_.stale,
-                    "created_at": _now_iso(),
-                    "environment": self._environment,
-                },
-            )
+            conn.execute(insert(valuation_snapshots_table), rows)
+        super().record_valuation_snapshots(updates)
 
     def valuation_history(self, agent_id: str, limit: int = 60) -> list[ValuationHistoryPoint]:
         limit = _bounded_history_limit(limit)

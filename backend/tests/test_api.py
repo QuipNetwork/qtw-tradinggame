@@ -489,7 +489,7 @@ def test_valuation_history_returns_sampled_points_and_current_tail():
             asOf="2026-06-17T12:01:00Z",
             holdings=[],
         )
-        store.record_valuation_snapshot(agent_id, sampled)
+        store.record_valuation_snapshots({agent_id: sampled})
         store.set_valuation(agent_id, current)
 
         response = client.get(f"/agents/{agent_id}/valuation-history")
@@ -506,9 +506,12 @@ def test_public_valuation_history_is_token_free_and_excludes_hidden():
     with TestClient(create_app()) as client:
         agent_id = _create(client)
         store = get_agent_store()
-        store.record_valuation_snapshot(
-            agent_id,
-            AgentUpdate(plUSD=100.0, plPct=1.0, total=10_100.0, asOf="2026-06-17T12:00:00Z", holdings=[]),
+        store.record_valuation_snapshots(
+            {
+                agent_id: AgentUpdate(
+                    plUSD=100.0, plPct=1.0, total=10_100.0, asOf="2026-06-17T12:00:00Z", holdings=[]
+                )
+            }
         )
         store.set_valuation(
             agent_id,

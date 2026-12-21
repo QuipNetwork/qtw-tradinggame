@@ -225,14 +225,15 @@ class AgentStore:
             record.valuation_as_of = update.as_of
             record.valuation_stale = update.stale
 
-    def record_valuation_snapshot(self, agent_id: str, update: AgentUpdate) -> None:
-        """Sink sampled valuation history for charting and later analytics."""
+    def record_valuation_snapshots(self, updates: dict[str, AgentUpdate]) -> None:
+        """Sink one sampled valuation per agent for charting and later analytics."""
         with self._lock:
-            if agent_id not in self._agents:
-                return
-            history = self._valuation_history.setdefault(agent_id, [])
-            history.append(_point_from_update(update))
-            del history[:-VALUATION_HISTORY_MAX_POINTS]
+            for agent_id, update in updates.items():
+                if agent_id not in self._agents:
+                    continue
+                history = self._valuation_history.setdefault(agent_id, [])
+                history.append(_point_from_update(update))
+                del history[:-VALUATION_HISTORY_MAX_POINTS]
 
     def valuation_history(self, agent_id: str, limit: int = 60) -> list[ValuationHistoryPoint]:
         """Return sampled valuation history plus the latest in-memory MTM value."""
