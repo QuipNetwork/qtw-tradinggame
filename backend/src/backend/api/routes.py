@@ -54,6 +54,13 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 
 
+@router.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+async def root() -> dict[str, str]:
+    """Answer the host's health checks, which request `/` (the Flux promote check, the
+    cert monitor). Static, like `/healthz`."""
+    return {"status": "ok"}
+
+
 @router.get("/healthz", response_model=HealthResponse)
 async def healthz() -> HealthResponse:
     """Cheap container/proxy health check. Does not contact external services."""

@@ -239,12 +239,16 @@ This loop is separate from MTM so a solve does not block valuation pushes.
 assets-api's default `SPOT_INTERVAL=10s`.
 
 1. Collect all tickers currently held by active agents.
-2. Fetch one spot snapshot for that ticker set.
+2. Fetch one spot snapshot for that ticker set, in a worker thread.
 3. Revalue each agent's units against spot.
 4. Update the in-memory hot path with `set_valuation`.
-5. Persist sampled analytics rows every `VALUATION_SNAPSHOT_INTERVAL_S` when
-   SQL-backed stores are enabled.
-6. Publish an `AgentUpdate` over websocket.
+5. Publish an `AgentUpdate` over websocket.
+6. Persist the sampled analytics rows that are due, one per agent every
+   `VALUATION_SNAPSHOT_INTERVAL_S`, as one batch in a worker thread when
+   SQL-backed stores are enabled. A failed batch is retried on the next tick.
+
+The server runs one event loop, so the spot fetch and the batch write stay off
+it: blocking I/O there would hold every request until it returned.
 
 The frequent MTM path does not write every tick to Postgres. Durable valuation
 history is sampled for analytics. The TV spotlight chart reads this sampled

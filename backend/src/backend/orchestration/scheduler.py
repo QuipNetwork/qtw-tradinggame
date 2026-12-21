@@ -2,8 +2,11 @@
 
 `run_mtm_loop` is an async task started by the API lifespan. Every `MTM_TICK_S`
 it revalues every agent's holdings against a fresh spot snapshot, updates the
-in-memory hot path, records sampled valuation snapshots when configured, and
-publishes an AgentUpdate per agent.
+in-memory hot path, publishes an AgentUpdate per agent, and then records the
+sampled valuation snapshots that are due as one batch. The spot fetch and the
+batch write run in worker threads: the server has one event loop, so blocking
+I/O on it would hold every request until it returned (QUI-2681). The valuation
+math and the publishes stay on the loop, which owns the event bus queues.
 
 `run_scheduled_rebalance_loop` is a separate task so QPU-capable optimization
 work cannot stall the valuation loop.
@@ -52,8 +55,9 @@ async def run_mtm_loop(
             records = agents.all()
             tickers = sorted({t for agent in records for t in agent.holdings_units})
             if tickers:
-                snapshot = _spot_snapshot(market, tickers)
+                snapshot = await asyncio.to_thread(_spot_snapshot, market, tickers)
                 now = time.monotonic()
+                due: dict[str, AgentUpdate] = {}
                 for agent in records:
                     if not agent.holdings_units:
                         continue
@@ -69,18 +73,33 @@ async def run_mtm_loop(
                         update.rebalance_interval_hours = agent.rebalance_interval_hours
                         agents.set_valuation(agent.id, update)
                         if _snapshot_due(agent.id, now, last_snapshot_at):
-                            agents.record_valuation_snapshot(agent.id, update)
-                            last_snapshot_at[agent.id] = now
+                            due[agent.id] = update
                         bus.publish(f"agent:{agent.id}", update.model_dump(by_alias=True))
                     except Exception as exc:  # noqa: BLE001 — isolate one agent's failure
-                        # A single agent's failure (e.g. a DB write) must not starve the rest of
-                        # the tick — a persistently-bad agent would otherwise freeze every agent
-                        # ordered after it (stale P&L on the live feed). Skip just this one.
+                        # A single agent's failure must not starve the rest of the tick — a
+                        # persistently-bad agent would otherwise freeze every agent ordered
+                        # after it (stale P&L on the live feed). Skip just this one.
                         if now - last_error_log >= config.MTM_ERROR_LOG_INTERVAL_S:
                             log.warning(
                                 "MTM update failed for agent %s; skipping: %s", agent.id, exc
                             )
                             last_error_log = now
+                if due:
+                    try:
+                        await asyncio.to_thread(agents.record_valuation_snapshots, due)
+                    except Exception as exc:  # noqa: BLE001 — retry the batch next tick
+                        # The live updates already went out; these agents stay due, so the
+                        # next tick writes their snapshots again.
+                        if now - last_error_log >= config.MTM_ERROR_LOG_INTERVAL_S:
+                            log.warning(
+                                "valuation snapshots failed for %d agents; retrying: %s",
+                                len(due),
+                                exc,
+                            )
+                            last_error_log = now
+                    else:
+                        for agent_id in due:
+                            last_snapshot_at[agent_id] = now
         except Exception as exc:
             # A flaky data source must not kill the loop; skip this tick.
             now = time.monotonic()

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -29,6 +31,57 @@ class MovingSpot:
             as_of="2026-06-17T12:00:00+00:00",
             stale=False,
         )
+
+
+class GatedSpot(MovingSpot):
+    """A spot source whose fetch blocks its thread until the test opens the gate."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Event()
+        self.gate = threading.Event()
+
+    def spot_snapshot(self, tickers: list[str]) -> SpotSnapshot:
+        self.entered.set()
+        self.gate.wait(timeout=2.0)
+        return super().spot_snapshot(tickers)
+
+
+class RecordingStore(AgentStore):
+    """Records each batch of valuation snapshots; can block or fail the write."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.batches: list[set[str]] = []
+        self.fail_next = 0
+        self.entered = threading.Event()
+        self.gate: threading.Event | None = None
+
+    def record_valuation_snapshots(self, updates):
+        self.entered.set()
+        if self.gate is not None:
+            self.gate.wait(timeout=2.0)
+        self.batches.append(set(updates))
+        if self.fail_next:
+            self.fail_next -= 1
+            raise RuntimeError("database unavailable")
+        super().record_valuation_snapshots(updates)
+
+
+def _held_agent(agents: AgentStore, name: str) -> str:
+    record = agents.create(
+        AgentConfig(
+            name=name,
+            email=f"{name.lower()}@example.com",
+            sliders=SliderValues(rebalanceFrequency=50, riskPreference=70, maxPositionSize=50),
+            assets=["BTC", "ETH"],
+        ),
+        bankroll=10_000.0,
+    )
+    agents.apply_solve(
+        record.id, holdings_units={"BTC": 0.1, "ETH": 1.0}, total=10_000.0, provider_type="CPU"
+    )
+    return record.id
 
 
 @pytest.mark.asyncio
@@ -359,3 +412,98 @@ async def test_scheduled_rebalance_sends_throttled_result_email(monkeypatch):
 
     assert sent == ["mailer@example.com"]
     assert agents.get(record.id).last_update_email_at is not None
+
+
+@pytest.mark.asyncio
+async def test_mtm_loop_keeps_the_event_loop_free_during_a_slow_price_fetch():
+    # QUI-2681: a blocking fetch on the event loop froze every request until it returned.
+    agents = AgentStore()
+    agent_id = _held_agent(agents, "Slow")
+    bus = EventBus()
+    queue = bus.subscribe(f"agent:{agent_id}")
+    stop = asyncio.Event()
+    market = GatedSpot()
+
+    started = time.monotonic()
+    task = asyncio.create_task(run_mtm_loop(bus, stop, agents=agents, market=market, tick_s=60.0))
+    await asyncio.sleep(0.05)
+    elapsed = time.monotonic() - started
+    assert market.entered.wait(timeout=1.0)
+    market.gate.set()
+    payload = await asyncio.wait_for(queue.get(), timeout=1.0)
+    stop.set()
+    await task
+
+    assert elapsed < 1.0
+    assert payload["total"] == pytest.approx(11_000.0)
+
+
+@pytest.mark.asyncio
+async def test_mtm_loop_publishes_before_a_slow_snapshot_write_and_keeps_the_loop_free():
+    agents = RecordingStore()
+    agents.gate = threading.Event()
+    agent_id = _held_agent(agents, "Write")
+    bus = EventBus()
+    queue = bus.subscribe(f"agent:{agent_id}")
+    stop = asyncio.Event()
+
+    task = asyncio.create_task(
+        run_mtm_loop(bus, stop, agents=agents, market=MovingSpot(), tick_s=60.0)
+    )
+    payload = await asyncio.wait_for(queue.get(), timeout=1.0)
+    assert agents.entered.wait(timeout=1.0)
+    started = time.monotonic()
+    await asyncio.sleep(0.05)
+    elapsed = time.monotonic() - started
+    agents.gate.set()
+    stop.set()
+    await task
+
+    assert payload["total"] == pytest.approx(11_000.0)
+    assert elapsed < 1.0
+    assert agents.batches == [{agent_id}]
+
+
+@pytest.mark.asyncio
+async def test_mtm_loop_writes_one_snapshot_batch_per_tick():
+    agents = RecordingStore()
+    ids = {_held_agent(agents, "One"), _held_agent(agents, "Two")}
+    stop = asyncio.Event()
+
+    task = asyncio.create_task(
+        run_mtm_loop(EventBus(), stop, agents=agents, market=MovingSpot(), tick_s=60.0)
+    )
+    for _ in range(100):
+        if agents.batches:
+            break
+        await asyncio.sleep(0.01)
+    stop.set()
+    await task
+
+    assert agents.batches == [ids]
+    assert all(len(agents.valuation_history(agent_id)) >= 1 for agent_id in ids)
+
+
+@pytest.mark.asyncio
+async def test_mtm_loop_retries_a_failed_snapshot_batch_next_tick():
+    agents = RecordingStore()
+    agents.fail_next = 1
+    agent_id = _held_agent(agents, "Retry")
+    bus = EventBus()
+    queue = bus.subscribe(f"agent:{agent_id}")
+    stop = asyncio.Event()
+
+    task = asyncio.create_task(
+        run_mtm_loop(bus, stop, agents=agents, market=MovingSpot(), tick_s=0.01)
+    )
+    first = await asyncio.wait_for(queue.get(), timeout=1.0)
+    for _ in range(100):
+        if len(agents.batches) >= 2:
+            break
+        await asyncio.sleep(0.01)
+    stop.set()
+    await task
+
+    # The failed write neither held back the live update nor marked the agent as sampled.
+    assert first["total"] == pytest.approx(11_000.0)
+    assert agents.batches[:2] == [{agent_id}, {agent_id}]
