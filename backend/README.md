@@ -135,7 +135,7 @@ at a local assets-api instance:
 ```bash
 docker run -p 8080:8080 -v assets-data:/data \
   -e ALPACA_KEY_ID=... -e ALPACA_SECRET=... \
-  registry.gitlab.com/quip.network/assets-api:latest
+  ghcr.io/quipnetwork/assets-api:latest
 # wait for the 90-day backfill, check http://127.0.0.1:8080/healthz
 ```
 

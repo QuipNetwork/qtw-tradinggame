@@ -111,7 +111,7 @@ a push to deploy, and do not push anything to `deploy/orbit` that you are not
 ready to run.
 
 CI does not deploy. `.gitlab-ci.yml` runs the backend tests and builds and
-pushes `registry.gitlab.com/quip.network/qtw-tradinggame/backend` images, which
+pushes `ghcr.io/quipnetwork/qtw-tradinggame/backend` images, which
 the Orbit app does not use.
 
 `/healthz` does not contact external services, so a healthy deploy does not
