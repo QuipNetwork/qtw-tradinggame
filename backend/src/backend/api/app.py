@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .. import config
+from .. import config, telemetry
 from ..events.bus import get_bus
 from ..orchestration.scheduler import run_mtm_loop, run_scheduled_rebalance_loop
 from ..persistence.jobs import get_job_store
@@ -137,10 +137,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await task
             except asyncio.CancelledError:
                 pass
+        telemetry.shutdown()
 
 
 def create_app() -> FastAPI:
     ws.redact_ws_tokens()
+    telemetry.setup()
     # No public API explorer on a real deploy (production/booth); keep it locally.
     docs_on = config.APP_ENV.strip().lower() not in config.DB_REQUIRED_ENVS
     app = FastAPI(
