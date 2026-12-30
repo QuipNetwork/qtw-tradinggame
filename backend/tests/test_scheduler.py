@@ -507,3 +507,59 @@ async def test_mtm_loop_retries_a_failed_snapshot_batch_next_tick():
     # The failed write neither held back the live update nor marked the agent as sampled.
     assert first["total"] == pytest.approx(11_000.0)
     assert agents.batches[:2] == [{agent_id}, {agent_id}]
+
+
+@pytest.mark.asyncio
+async def test_schedulers_run_first_tick_when_monotonic_uptime_is_below_interval(monkeypatch):
+    # Freshly booted microVMs have time.monotonic() < 60s; the first tick must still
+    # write valuation snapshots and run due rebalances rather than waiting for uptime >= 60s.
+    real_monotonic = time.monotonic
+    base = real_monotonic()
+    monkeypatch.setattr(scheduler.time, "monotonic", lambda: 5.0 + (real_monotonic() - base))
+    agents = RecordingStore()
+    agent_id = _held_agent(agents, "FreshBoot")
+    record = agents.get(agent_id)
+    assert record is not None
+    record.next_rebalance_at = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+
+    ran: list[str] = []
+
+    def fake_optimization(aid, *, agents, jobs, market, source):
+        ran.append(aid)
+        agents.apply_solve(
+            aid, holdings_units={"BTC": 0.1, "ETH": 1.0}, total=10_500.0, provider_type="QPU"
+        )
+        return SimpleNamespace(events=[])
+
+    monkeypatch.setattr(scheduler, "run_optimization", fake_optimization)
+
+    stop_mtm = asyncio.Event()
+    mtm_task = asyncio.create_task(
+        run_mtm_loop(EventBus(), stop_mtm, agents=agents, market=MovingSpot(), tick_s=60.0)
+    )
+    for _ in range(100):
+        if agents.batches:
+            break
+        await asyncio.sleep(0.01)
+    stop_mtm.set()
+    await mtm_task
+    assert agents.batches == [{agent_id}]
+
+    stop_reb = asyncio.Event()
+    reb_task = asyncio.create_task(
+        run_scheduled_rebalance_loop(
+            EventBus(),
+            stop_reb,
+            agents=agents,
+            jobs=SimpleNamespace(),
+            market=MovingSpot(),
+            tick_s=60.0,
+        )
+    )
+    for _ in range(100):
+        if ran:
+            break
+        await asyncio.sleep(0.01)
+    stop_reb.set()
+    await reb_task
+    assert ran == [agent_id]
