@@ -132,7 +132,7 @@ export default function Directory() {
         </main>
 
         <footer className="surf-foot">
-          <span>Source · <a href="https://gitlab.com/quip.network/qtw-tradinggame">gitlab.com/quip.network/qtw-tradinggame</a></span>
+          <span>Source · <a href="https://github.com/QuipNetwork/qtw-tradinggame">github.com/QuipNetwork/qtw-tradinggame</a></span>
           <span>Mock data only — no real trading.</span>
         </footer>
       </div>
