@@ -48,7 +48,7 @@ async def run_mtm_loop(
     tick = tick_s if tick_s is not None else config.MTM_TICK_S
 
     log = logging.getLogger(__name__)
-    last_error_log = 0.0
+    last_error_log: float | None = None
     last_snapshot_at: dict[str, float] = {}
     while not stop.is_set():
         try:
@@ -79,7 +79,10 @@ async def run_mtm_loop(
                         # A single agent's failure must not starve the rest of the tick — a
                         # persistently-bad agent would otherwise freeze every agent ordered
                         # after it (stale P&L on the live feed). Skip just this one.
-                        if now - last_error_log >= config.MTM_ERROR_LOG_INTERVAL_S:
+                        if (
+                            last_error_log is None
+                            or now - last_error_log >= config.MTM_ERROR_LOG_INTERVAL_S
+                        ):
                             log.warning(
                                 "MTM update failed for agent %s; skipping: %s", agent.id, exc
                             )
@@ -90,7 +93,10 @@ async def run_mtm_loop(
                     except Exception as exc:  # noqa: BLE001 — retry the batch next tick
                         # The live updates already went out; these agents stay due, so the
                         # next tick writes their snapshots again.
-                        if now - last_error_log >= config.MTM_ERROR_LOG_INTERVAL_S:
+                        if (
+                            last_error_log is None
+                            or now - last_error_log >= config.MTM_ERROR_LOG_INTERVAL_S
+                        ):
                             log.warning(
                                 "valuation snapshots failed for %d agents; retrying: %s",
                                 len(due),
@@ -103,7 +109,10 @@ async def run_mtm_loop(
         except Exception as exc:
             # A flaky data source must not kill the loop; skip this tick.
             now = time.monotonic()
-            if now - last_error_log >= config.MTM_ERROR_LOG_INTERVAL_S:
+            if (
+                last_error_log is None
+                or now - last_error_log >= config.MTM_ERROR_LOG_INTERVAL_S
+            ):
                 log.warning("MTM tick failed; skipping update: %s", exc)
                 last_error_log = now
         # Sleep one tick, but wake immediately when asked to stop.
@@ -124,7 +133,8 @@ def _snapshot_due(agent_id: str, now: float, last_snapshot_at: dict[str, float])
     interval = config.VALUATION_SNAPSHOT_INTERVAL_S
     if interval <= 0:
         return False
-    return now - last_snapshot_at.get(agent_id, 0.0) >= interval
+    last = last_snapshot_at.get(agent_id)
+    return last is None or now - last >= interval
 
 
 async def run_scheduled_rebalance_loop(
@@ -165,9 +175,10 @@ async def run_scheduled_rebalance_loop(
             due_at = _parse_iso(agent.next_rebalance_at)
             if due_at is None or due_at > now:
                 continue
+            last_attempt = last_attempt_at.get(agent.id)
             if (
-                monotonic_now - last_attempt_at.get(agent.id, 0.0)
-                < config.REBALANCE_RETRY_BACKOFF_S
+                last_attempt is not None
+                and monotonic_now - last_attempt < config.REBALANCE_RETRY_BACKOFF_S
             ):
                 continue
             last_attempt_at[agent.id] = monotonic_now
